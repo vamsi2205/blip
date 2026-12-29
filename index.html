@@ -817,6 +817,41 @@ async function askLocal(userText){
   }
 }
 
+/* ---- the laptop: scenes, briefing, calendar and plain light commands ---- */
+/* Uses the same private bridge as the lights. The laptop decides whether a
+   phrase is one of its own; if not, it hands it back and the AI answers as
+   usual. These exchanges are deliberately left out of the conversation
+   history, because that history is sent to Gemini/Groq with later questions
+   and shouldn't carry calendar details with it. */
+const LAPTOP_WORDS=/\b(home|back|work mode|time to work|brief|briefing|calendar|schedule|agenda|meetings?|appointments?|what'?s on|am i (free|busy)|do (i|we) have (anything|something)|lights?|lamps?|bulbs?)\b/;
+const LAPTOP_ONLY=/\b(i'?m home|i am home|work mode|briefing|brief me|calendar|agenda|meetings?|appointments?)\b/;
+async function askLaptop(userText){
+  if(!CONFIG.lightBridgeUrl) return null;
+  const t=userText.toLowerCase().replace(/\u2019/g,"'");
+  const namesRoom=Object.keys(CONFIG.lightRooms).some(room=>t.split(/[^a-z0-9-]+/).includes(room));
+  if(t.length>300 || !(LAPTOP_WORDS.test(t) || namesRoom)) return null;
+  setFace('thinking'); statusEl.textContent='asking the laptop...'; bubble.style.display='none'; linkRow.style.display='none';
+  const controller=new AbortController();
+  const timeoutId=setTimeout(()=>controller.abort(), 25000); // a scene can take a while if a light is slow
+  try{
+    const res=await fetch(`${CONFIG.lightBridgeUrl}/say`, {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      signal: controller.signal,
+      body: JSON.stringify({ text: userText })
+    });
+    if(!res.ok) throw new Error(`laptop ${res.status}`);
+    const data=await res.json();
+    return data.handled ? data.reply : null;
+  }catch(err){
+    console.error('laptop request failed:', err);
+    // Only the laptop knows these, so an AI answer would be a guess.
+    return LAPTOP_ONLY.test(t) ? "I couldn't get that from the laptop. Check it's awake, the bridge is running, and Tailscale is on." : null;
+  }finally{
+    clearTimeout(timeoutId);
+  }
+}
+
 async function askAI(userText){
   showActive();
   const instantAnswer=tryLocalAnswer(userText);
@@ -826,6 +861,9 @@ async function askAI(userText){
     say("looks like we're offline right now — I'll need a connection for anything beyond the basics.", 'confused', null);
     return;
   }
+  const laptopAnswer=await askLaptop(userText);
+  if(laptopAnswer){ say(laptopAnswer, 'happy', null); return; } // not added to the history, see askLaptop
+
   const providersAvailable = { local: !!CONFIG.localUrl, gemini: !!CONFIG.apiKey, groq: !!CONFIG.groqApiKey };
   if(CONFIG.localOnly && !providersAvailable.local){
     say("Local-only mode is on, but there's no laptop URL set — add one in settings, or turn local-only off.", 'confused', null);
